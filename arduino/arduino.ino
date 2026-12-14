@@ -1,52 +1,89 @@
-#include <OneWire.h>
-#include <DallasTemperature.h>
+// Arduino Uno: reads water pH, water temperature and soil moisture, and sends
+// them to the NodeMCU over serial as one line of JSON, for example:
+//   {"ph":7.02,"temp":24.50,"moisture":63}
+// "temp" is null when the DS18B20 is not connected.
+
 #include <ArduinoJson.h>
+#include <DallasTemperature.h>
+#include <OneWire.h>
 
-OneWire oneWire(2);
-DallasTemperature temp_sensor(&oneWire);
+const uint8_t TEMP_SENSOR_PIN = 2;
+const uint8_t PH_PIN = A0;
+const uint8_t MOISTURE_PIN = A1;
 
-float calibration_value = 21.34;
-int phval = 0;
-unsigned long int avgval;
-int buffer_arr[10], temp;
+// pH = PH_SLOPE * volts + PH_OFFSET. Calibrate PH_OFFSET with a pH 7 buffer.
+const float PH_SLOPE = -5.70;
+const float PH_OFFSET = 21.34;
+
+// Each pH value is the average of PH_SAMPLES readings, after dropping the
+// PH_SAMPLES_DROPPED lowest and highest ones.
+const uint8_t PH_SAMPLES = 10;
+const uint8_t PH_SAMPLES_DROPPED = 2;
+
+const unsigned long SEND_INTERVAL_MS = 2000;
+
+OneWire oneWire(TEMP_SENSOR_PIN);
+DallasTemperature tempSensor(&oneWire);
 
 void setup() {
   Serial.begin(9600);
-  temp_sensor.begin();
+  tempSensor.begin();
 }
 
 void loop() {
-  for (int i = 0; i < 10; i++) {
-    buffer_arr[i] = analogRead(A0);
+  JsonDocument reading;
+  reading["ph"] = serialized(String(readPh(), 2));
+
+  float tempC = readTemperature();
+  if (tempC == DEVICE_DISCONNECTED_C) {
+    reading["temp"] = nullptr;
+  } else {
+    reading["temp"] = serialized(String(tempC, 2));
+  }
+
+  reading["moisture"] = readMoisture();
+
+  serializeJson(reading, Serial);
+  Serial.println();
+  delay(SEND_INTERVAL_MS);
+}
+
+float readPh() {
+  int samples[PH_SAMPLES];
+  for (uint8_t i = 0; i < PH_SAMPLES; i++) {
+    samples[i] = analogRead(PH_PIN);
     delay(30);
   }
-  for (int i = 0; i < 9; i++) {
-    for (int j = i + 1; j < 10; j++) {
-      if (buffer_arr[i] > buffer_arr[j]) {
-        temp = buffer_arr[i];
-        buffer_arr[i] = buffer_arr[j];
-        buffer_arr[j] = temp;
-      }
-    }
+  sortAscending(samples, PH_SAMPLES);
+
+  long sum = 0;
+  for (uint8_t i = PH_SAMPLES_DROPPED; i < PH_SAMPLES - PH_SAMPLES_DROPPED; i++) {
+    sum += samples[i];
   }
-  avgval = 0;
-  for (int i = 2; i < 8; i++)
-    avgval += buffer_arr[i];
-  float volt = (float)avgval * 5.0 / 1024 / 6;
-  float ph_act = -5.70 * volt + calibration_value;
+  float average = (float)sum / (PH_SAMPLES - 2 * PH_SAMPLES_DROPPED);
+  float volts = average * 5.0 / 1024;
+  return PH_SLOPE * volts + PH_OFFSET;
+}
 
-  temp_sensor.requestTemperatures(); // Send the command to get temperatures
-  float tempC = temp_sensor.getTempCByIndex(0); // Read temperature as Celsius
+float readTemperature() {
+  tempSensor.requestTemperatures();
+  return tempSensor.getTempCByIndex(0);
+}
 
-  int moisture_analog = analogRead(A1);
-  int moist_act = map(moisture_analog, 0, 1023, 100, 0);
+// 0 % is completely dry, 100 % is in water.
+int readMoisture() {
+  int percent = map(analogRead(MOISTURE_PIN), 0, 1023, 100, 0);
+  return constrain(percent, 0, 100);
+}
 
-  StaticJsonBuffer<200> jsonBuffer;
-  JsonObject& root = jsonBuffer.createObject();
-  root["a1"] = ph_act;
-  root["a2"] = tempC;
-  root["a3"] = moist_act;
-  
-  root.printTo(Serial);
-  Serial.println("");
+void sortAscending(int values[], uint8_t count) {
+  for (uint8_t i = 1; i < count; i++) {
+    int value = values[i];
+    int j = i - 1;
+    while (j >= 0 && values[j] > value) {
+      values[j + 1] = values[j];
+      j--;
+    }
+    values[j + 1] = value;
+  }
 }
