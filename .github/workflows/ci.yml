@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  compile:
+    name: Compile ${{ matrix.sketch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sketch: arduino
+            fqbn: arduino:avr:uno
+            platforms: |
+              - name: arduino:avr
+          - sketch: node
+            fqbn: esp8266:esp8266:nodemcuv2
+            platforms: |
+              - name: esp8266:esp8266
+                source-url: https://arduino.esp8266.com/stable/package_esp8266com_index.json
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use the example Wi-Fi settings
+        run: cp node/secrets.example.h node/secrets.h
+      - uses: arduino/compile-sketches@v1
+        with:
+          fqbn: ${{ matrix.fqbn }}
+          platforms: ${{ matrix.platforms }}
+          sketch-paths: |
+            - ${{ matrix.sketch }}
+          libraries: |
+            - name: ArduinoJson
+              version: 7.4.3
+            - name: OneWire
+              version: 2.3.8
+            - name: DallasTemperature
+              version: 4.1.0
+
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pipx run --spec clang-format==18.1.8 clang-format --dry-run --Werror arduino/arduino.ino node/node.ino node/secrets.example.h
